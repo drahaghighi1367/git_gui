@@ -89,6 +89,88 @@ class SimpleInputDialog(QDialog):
         return self.input_field.text().strip()
 
 
+class SparseCheckoutDialog(QDialog):
+    """Dialog to manage git sparse-checkout (remote-only / selective folder downloads)."""
+    def __init__(self, repo_dir, run_git_fn, parent=None):
+        super().__init__(parent)
+        self.repo_dir = repo_dir
+        self.run_git_fn = run_git_fn
+        self.setWindowTitle("Sparse Checkout (Remote Only Folders)")
+        self.resize(460, 340)
+        self.init_ui()
+        self.load_status()
+
+    def init_ui(self):
+        layout = QVBoxLayout(self)
+
+        info_label = QLabel(
+            "<b>Sparse Checkout</b> keeps all files safely on remote (GitHub),\n"
+            "but only downloads the specific folders you specify below onto your local disk."
+        )
+        info_label.setWordWrap(True)
+        layout.addWidget(info_label)
+
+        self.status_label = QLabel("<b>Status:</b> Checking...")
+        layout.addWidget(self.status_label)
+
+        layout.addWidget(QLabel("<b>Included Folders (one folder name per line):</b>"))
+        self.folders_input = QTextEdit()
+        self.folders_input.setPlaceholderText("src\nfrontend\nassets")
+        layout.addWidget(self.folders_input)
+
+        btn_layout = QHBoxLayout()
+        btn_apply = QPushButton("Apply Sparse Folders")
+        btn_apply.clicked.connect(self.apply_sparse)
+
+        btn_disable = QPushButton("Disable & Restore All Folders")
+        btn_disable.clicked.connect(self.disable_sparse)
+
+        btn_layout.addWidget(btn_apply)
+        btn_layout.addWidget(btn_disable)
+        layout.addLayout(btn_layout)
+
+        close_box = QDialogButtonBox(QDialogButtonBox.Close)
+        close_box.rejected.connect(self.accept)
+        layout.addWidget(close_box)
+
+    def load_status(self):
+        res = subprocess.run(
+            ["git", "sparse-checkout", "list"],
+            cwd=self.repo_dir, capture_output=True, text=True
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            self.status_label.setText("<b>Status:</b> <span style='color: #4CAF50;'>Active</span>")
+            self.folders_input.setPlainText(res.stdout.strip())
+        else:
+            self.status_label.setText("<b>Status:</b> <span style='color: #888;'>Disabled (All files present on disk)</span>")
+            self.folders_input.clear()
+
+    def apply_sparse(self):
+        raw_text = self.folders_input.toPlainText().strip()
+        folders = [f.strip() for f in raw_text.splitlines() if f.strip()]
+        if not folders:
+            QMessageBox.warning(self, "No Folders", "Please enter at least one folder name to keep on disk.")
+            return
+
+        self.run_git_fn(["sparse-checkout", "init", "--cone"])
+        self.run_git_fn(["sparse-checkout", "set"] + folders)
+        self.load_status()
+        QMessageBox.information(self, "Sparse Checkout", "Sparse checkout configured! Unselected folders removed from disk.")
+
+    def disable_sparse(self):
+        confirm = QMessageBox.question(
+            self,
+            "Restore All Folders",
+            "This will download/materialize ALL remote repository files and folders back onto your disk. Continue?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        if confirm == QMessageBox.Yes:
+            self.run_git_fn(["sparse-checkout", "disable"])
+            self.load_status()
+            QMessageBox.information(self, "Sparse Checkout", "Sparse checkout disabled. All files restored on disk.")
+
+
 class GitGUI(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -148,8 +230,12 @@ class GitGUI(QMainWindow):
         btn_remote = QPushButton("Add Remote")
         btn_remote.clicked.connect(self.open_add_remote)
 
+        btn_sparse = QPushButton("Sparse Checkout (Remote Only)")
+        btn_sparse.clicked.connect(self.open_sparse_checkout)
+
         top_bar.addWidget(self.repo_label)
         top_bar.addStretch()
+        top_bar.addWidget(btn_sparse)
         top_bar.addWidget(btn_config)
         top_bar.addWidget(btn_remote)
         top_bar.addWidget(btn_open)
@@ -396,6 +482,12 @@ class GitGUI(QMainWindow):
             name, url = dialog.get_values()
             if name and url:
                 self.run_git(["remote", "add", name, url])
+
+    def open_sparse_checkout(self):
+        """Opens dialog to manage remote-only folders via sparse-checkout."""
+        dialog = SparseCheckoutDialog(self.repo_dir, self.run_git, self)
+        dialog.exec()
+        self.refresh_status()
 
     def do_push(self):
         """Attempts normal push; if no upstream branch is set, offers to set it automatically."""
